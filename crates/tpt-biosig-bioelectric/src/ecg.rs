@@ -178,6 +178,9 @@ impl EcgProcessor {
         self.integ_idx = (self.integ_idx + 1) % win;
         if self.integ_idx == 0 {
             self.integ_filled = true;
+            // Rebuild the sum once per window: after a large artifact the
+            // running add/subtract leaves a residue that can exceed the signal.
+            self.integ_sum = self.integ_buf[..win].iter().sum();
         }
         let count = if self.integ_filled {
             win
@@ -285,6 +288,44 @@ mod tests {
         assert!(peaks >= 20 && peaks <= 30, "detected {} peaks", peaks);
         let hr = ecg.heart_rate_bpm();
         assert!((hr - 75.0).abs() < 6.0, "HR off: {}", hr);
+    }
+
+    /// A short saturated stretch (lead-off, electrode pop) must not stop beat
+    /// detection once it has left the integration window.
+    #[test]
+    fn detects_peaks_again_after_large_artifact() {
+        let fs = 250.0;
+        let mut sig = synth_ecg(fs, 75.0, 250 * 180);
+        for x in &mut sig[250 * 30..250 * 30 + 10] {
+            *x += 3300.0;
+        }
+        let mut ecg = EcgProcessor::new(fs, 0.2, 200.0);
+        let mut late_peaks = 0u32;
+        for (i, &x) in sig.iter().enumerate() {
+            if ecg.update(x).is_some() && i >= 250 * 120 {
+                late_peaks += 1;
+            }
+        }
+        // 60 s at 75 BPM.
+        assert!(
+            (74..=76).contains(&late_peaks),
+            "detected {} peaks",
+            late_peaks
+        );
+    }
+
+    #[test]
+    fn integration_is_the_mean_of_the_last_window() {
+        let mut ecg = EcgProcessor::new(250.0, 0.2, 200.0);
+        let win = ecg.integ_win;
+        // Small integers, so every sum is exact and the mean can be compared
+        // bit for bit, before and after each rebuild.
+        for i in 1..=5 * win {
+            let mean = ecg.integ_push(i as f32);
+            let first = i.saturating_sub(win) + 1;
+            let expected = (first..=i).sum::<usize>() as f32 / (i - first + 1) as f32;
+            assert_eq!(mean, expected, "sample {}", i);
+        }
     }
 
     #[test]

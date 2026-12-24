@@ -29,6 +29,9 @@ impl<const N: usize> MovingAverage<N> {
         self.idx = (self.idx + 1) % N;
         if self.idx == 0 {
             self.filled = true;
+            // Rebuild the sum once per window. Adding and subtracting keeps
+            // the rounding error of every sample that ever passed through.
+            self.sum = self.buf.iter().sum();
         }
         let count = if self.filled { N } else { self.idx };
         if count == 0 {
@@ -78,5 +81,18 @@ mod tests {
         let mut m = MovingAverage::<10>::new();
         let out = m.process(5.0);
         assert!((out - 5.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn large_sample_leaves_no_residue() {
+        let mut m = MovingAverage::<4>::new();
+        for x in [1.0, 1.0, 1.0, 1.0, 3.0e8] {
+            m.process(x);
+        }
+        // Once the large sample has left the window, the mean is exact again.
+        for _ in 0..8 {
+            m.process(1.0);
+        }
+        assert_eq!(m.mean(), 1.0);
     }
 }
