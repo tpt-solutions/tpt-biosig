@@ -123,7 +123,7 @@ impl EcgProcessor {
         };
 
         let t = self.sample_index;
-        self.sample_index += 1;
+        self.sample_index = self.sample_index.wrapping_add(1);
 
         // 6) Episode-based detection: one peak per contiguous above-threshold
         //    episode, emitted at its maximum (robust to plateaus).
@@ -137,7 +137,7 @@ impl EcgProcessor {
         } else if self.above {
             // Episode ended: emit its maximum if clear of the refractory guard.
             self.above = false;
-            if t.saturating_sub(self.last_peak_time) >= self.refractory_samples {
+            if t.wrapping_sub(self.last_peak_time) >= self.refractory_samples {
                 let p = self.ep_max_idx;
                 self.last_peak_time = p;
                 self.record_peak(p);
@@ -276,6 +276,23 @@ mod tests {
         let fs = 250.0;
         let sig = synth_ecg(fs, 75.0, 5000);
         let mut ecg = EcgProcessor::new(fs, 0.2, 200.0);
+        let mut peaks = 0u32;
+        for &x in &sig {
+            if ecg.update(x).is_some() {
+                peaks += 1;
+            }
+        }
+        assert!(peaks >= 20 && peaks <= 30, "detected {} peaks", peaks);
+        let hr = ecg.heart_rate_bpm();
+        assert!((hr - 75.0).abs() < 6.0, "HR off: {}", hr);
+    }
+
+    #[test]
+    fn keeps_detecting_when_sample_counter_wraps() {
+        let fs = 250.0;
+        let sig = synth_ecg(fs, 75.0, 5000);
+        let mut ecg = EcgProcessor::new(fs, 0.2, 200.0);
+        ecg.sample_index = u32::MAX - 2000;
         let mut peaks = 0u32;
         for &x in &sig {
             if ecg.update(x).is_some() {

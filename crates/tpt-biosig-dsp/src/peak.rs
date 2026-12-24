@@ -7,7 +7,7 @@
 pub struct PeakDetector {
     threshold: f32,
     refractory: u32,
-    last_peak_time: i64,
+    last_peak_time: Option<u32>,
     prev: f32,
     rising: bool,
 }
@@ -17,14 +17,14 @@ impl PeakDetector {
         Self {
             threshold,
             refractory: refractory_samples,
-            last_peak_time: -1_000_000,
+            last_peak_time: None,
             prev: 0.0,
             rising: false,
         }
     }
 
-    /// Feed a sample at time `t` (monotonic, in samples). Returns `Some(t)` when
-    /// a peak is confirmed, else `None`.
+    /// Feed a sample at time `t` (in samples, may wrap around `u32::MAX`).
+    /// Returns the time of the peak when one is confirmed, else `None`.
     pub fn update(&mut self, value: f32, t: u32) -> Option<u32> {
         let peak = if value > self.prev && value > self.threshold {
             // candidate rising peak
@@ -32,10 +32,15 @@ impl PeakDetector {
             None
         } else if self.rising && value < self.prev {
             // just passed a local maximum at t-1
-            if (t as i64 - 1) - self.last_peak_time >= self.refractory as i64 {
-                self.last_peak_time = (t as i64) - 1;
+            let at = t.wrapping_sub(1);
+            let clear = match self.last_peak_time {
+                Some(last) => at.wrapping_sub(last) >= self.refractory,
+                None => true,
+            };
+            if clear {
+                self.last_peak_time = Some(at);
                 self.rising = false;
-                Some((t as i64 - 1) as u32)
+                Some(at)
             } else {
                 self.rising = false;
                 None
@@ -48,7 +53,7 @@ impl PeakDetector {
     }
 
     pub fn reset(&mut self) {
-        self.last_peak_time = -1_000_000;
+        self.last_peak_time = None;
         self.prev = 0.0;
         self.rising = false;
     }
@@ -78,6 +83,31 @@ mod tests {
         assert_eq!(peaks.len(), 2);
         assert_eq!(peaks[0], 1);
         assert_eq!(peaks[1], 4);
+    }
+
+    #[test]
+    fn refractory_holds_across_time_wrap() {
+        let mut pd = PeakDetector::new(0.5, 4);
+        // Peaks at u32::MAX - 2, then 2 samples later (blocked), then 6 later.
+        let sig = [0.0, 0.9, 0.1, 0.9, 0.1, 0.0, 0.0, 0.9, 0.1];
+        let start = u32::MAX - 3;
+        let mut peaks = heapless::Vec::<u32, 8>::new();
+        for (i, &x) in sig.iter().enumerate() {
+            if let Some(p) = pd.update(x, start.wrapping_add(i as u32)) {
+                let _ = peaks.push(p);
+            }
+        }
+        assert_eq!(peaks.as_slice(), &[u32::MAX - 2, 3]);
+    }
+
+    #[test]
+    fn reset_forgets_the_last_peak() {
+        let mut pd = PeakDetector::new(0.5, 10);
+        for _ in 0..2 {
+            pd.reset();
+            assert_eq!(pd.update(0.9, 0), None);
+            assert_eq!(pd.update(0.1, 1), Some(0));
+        }
     }
 
     #[test]

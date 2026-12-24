@@ -63,7 +63,7 @@ impl PpgProcessor {
         let _ = self.ma_red2.process(red * red);
 
         let t = self.sample_index;
-        self.sample_index += 1;
+        self.sample_index = self.sample_index.wrapping_add(1);
         if let Some(p) = self.peak.update(fir, t) {
             self.peak_times[self.peak_idx] = p;
             self.peak_idx = (self.peak_idx + 1) % self.peak_times.len();
@@ -170,6 +170,21 @@ mod tests {
         for i in 0..ir.len() {
             p.update(red[i], ir[i]);
         }
+        let bpm = p.bpm();
+        assert!((bpm - 75.0).abs() < 2.0, "BPM off: {}", bpm);
+    }
+
+    #[test]
+    fn bpm_survives_sample_counter_wrap() {
+        let fs = 100.0;
+        let (ir, red) = synth_ppg(fs, 75.0, 4096);
+        let mut p = PpgProcessor::new(fs, 0.3, 300.0);
+        p.sample_index = u32::MAX - 2000;
+        let mut beats = 0u32;
+        for i in 0..ir.len() {
+            beats += p.update(red[i], ir[i]).is_some() as u32;
+        }
+        assert!(beats >= 48, "detected {} beats", beats);
         let bpm = p.bpm();
         assert!((bpm - 75.0).abs() < 2.0, "BPM off: {}", bpm);
     }
