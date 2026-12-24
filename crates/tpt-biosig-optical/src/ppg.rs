@@ -20,11 +20,9 @@ pub struct PpgProcessor {
     sample_index: u32,
     threshold: f32,
     refractory_samples: u32,
-    // DC / AC estimation via mean and mean-square moving averages.
+    // Sample windows for DC (mean) and AC (variance) estimation.
     ma_ir: MovingAverage<64>,
-    ma_ir2: MovingAverage<64>,
     ma_red: MovingAverage<64>,
-    ma_red2: MovingAverage<64>,
 }
 
 impl PpgProcessor {
@@ -45,9 +43,7 @@ impl PpgProcessor {
             threshold,
             refractory_samples: refractory_samples.max(1),
             ma_ir: MovingAverage::new(),
-            ma_ir2: MovingAverage::new(),
             ma_red: MovingAverage::new(),
-            ma_red2: MovingAverage::new(),
         }
     }
 
@@ -58,9 +54,7 @@ impl PpgProcessor {
 
         // DC / AC tracking on raw channels.
         let _ = self.ma_ir.process(ir);
-        let _ = self.ma_ir2.process(ir * ir);
         let _ = self.ma_red.process(red);
-        let _ = self.ma_red2.process(red * red);
 
         let t = self.sample_index;
         self.sample_index += 1;
@@ -113,11 +107,11 @@ impl PpgProcessor {
         if dc_ir.abs() < 1e-6 || dc_red.abs() < 1e-6 {
             return 0.0;
         }
-        let mean_ir2 = self.ma_ir2.mean();
-        let mean_red2 = self.ma_red2.mean();
-        // RMS of the AC component.
-        let ac_ir = sqrt((mean_ir2 - dc_ir * dc_ir).max(0.0));
-        let ac_red = sqrt((mean_red2 - dc_red * dc_red).max(0.0));
+        // RMS of the AC component. Taken from the windows, not from a running
+        // mean of squares: on raw ADC counts the squares are so large that
+        // f32 rounding swamps the pulsatile part.
+        let ac_ir = sqrt(self.ma_ir.variance());
+        let ac_red = sqrt(self.ma_red.variance());
         let r = (ac_red / dc_red) / (ac_ir / dc_ir);
         // Empirical linear calibration (wide range; fine for simulation).
         let spo2 = 110.0 - 25.0 * r;
@@ -194,6 +188,25 @@ mod tests {
         let spo2 = p.spo2();
         // With these ratios R = (0.4/1)/(0.8/1) = 0.5 -> SpO2 = 110 - 12.5 = 97.5.
         assert!((spo2 - 97.5).abs() < 2.0, "SpO2 off: {}", spo2);
+    }
+
+    /// Sensor drivers deliver raw ADC counts (the MAX30102 is 18-bit), so SpO2
+    /// must hold on large DC levels over a long session.
+    #[test]
+    fn spo2_holds_on_raw_adc_counts() {
+        let mut p = PpgProcessor::new(100.0, 0.3, 300.0);
+        for i in 0..360_000u32 {
+            let phase = (i % 80) as f32 / 80.0;
+            let s = math::scalar::sin(2.0 * coref32::PI * phase);
+            // 1 % modulation on IR and 0.5 % on Red: R = 0.5, SpO2 = 97.5.
+            let ir = (120_000.0 + 1_200.0 * s + 0.5) as u32;
+            let red = (90_000.0 + 450.0 * s + 0.5) as u32;
+            p.update(red as f32, ir as f32);
+            if i >= 64 && i % 997 == 0 {
+                let spo2 = p.spo2();
+                assert!((spo2 - 97.5).abs() < 0.1, "sample {}: SpO2 {}", i, spo2);
+            }
+        }
     }
 }
 

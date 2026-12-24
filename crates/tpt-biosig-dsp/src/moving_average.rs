@@ -51,6 +51,20 @@ impl<const N: usize> MovingAverage<N> {
             self.sum / count as f32
         }
     }
+
+    /// Population variance of the samples in the window (0.0 when empty).
+    ///
+    /// Computed from the window itself, around its own mean, so a small
+    /// fluctuation on a large baseline keeps its precision. This costs O(N).
+    pub fn variance(&self) -> f32 {
+        let count = if self.filled { N } else { self.idx };
+        if count == 0 {
+            return 0.0;
+        }
+        let window = &self.buf[..count];
+        let mean = window.iter().sum::<f32>() / count as f32;
+        window.iter().map(|&x| (x - mean) * (x - mean)).sum::<f32>() / count as f32
+    }
 }
 
 impl<const N: usize> Default for MovingAverage<N> {
@@ -71,6 +85,21 @@ mod tests {
             out = m.process(i as f32);
         }
         assert!((out - 6.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn variance_of_window() {
+        let mut m = MovingAverage::<4>::new();
+        assert_eq!(m.variance(), 0.0);
+        m.process(1.0e5);
+        m.process(1.0e5 + 2.0);
+        // Partly filled window: two samples, one either side of their mean.
+        assert_eq!(m.variance(), 1.0);
+        for x in [7.0, 1.0e5, 1.0e5 + 2.0, 1.0e5, 1.0e5 + 2.0] {
+            m.process(x);
+        }
+        // Full window: older samples have left it.
+        assert_eq!(m.variance(), 1.0);
     }
 
     #[test]
